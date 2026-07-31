@@ -14,8 +14,7 @@ from flask import Flask, Response, send_from_directory
 app = Flask(__name__)
 LOCK = threading.Lock()
 DATA = {"ok": False}
-STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-
+STATIC_DIR = os.path.dirname(os.path.abspath(_file_))
 def get_json(url):
     req=urllib.request.Request(url,headers={"User-Agent":"Mozilla/5.0"})
     return json.loads(urllib.request.urlopen(req,timeout=20).read().decode("utf-8"))
