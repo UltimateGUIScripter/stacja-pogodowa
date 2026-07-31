@@ -1,144 +1,222 @@
 # -*- coding: utf-8 -*-
-"""Chmurowa wersja stacji pogodowej GT-N8010.
-Oryginalna wersja laptopowa pozostaje bez zmian.
-"""
+# Stacja pogodowa Poznań — wersja przygotowana specjalnie dla Vercel.
+# Bez wątków działających w tle i bez uruchamiania własnego serwera.
+
 import json
 import os
-import threading
-import time
 import urllib.request
 from datetime import datetime
 
 from flask import Flask, Response, send_from_directory
 
 app = Flask(__name__)
-LOCK = threading.Lock()
-DATA = {"ok": False}
-STATIC_DIR = os.path.dirname(os.path.abspath(_file_))
+
+WEATHER_URL = (
+    "https://api.open-meteo.com/v1/forecast"
+    "?latitude=52.4064&longitude=16.9252"
+    "&current=temperature_2m,relative_humidity_2m,apparent_temperature,"
+    "precipitation,pressure_msl,wind_speed_10m,wind_direction_10m,"
+    "dew_point_2m,weather_code,is_day"
+    "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset"
+    "&timezone=Europe%2FWarsaw&forecast_days=4"
+)
+
+AIR_URL = (
+    "https://air-quality-api.open-meteo.com/v1/air-quality"
+    "?latitude=52.4064&longitude=16.9252"
+    "&current=european_aqi,pm2_5,pm10,uv_index"
+    "&timezone=Europe%2FWarsaw"
+)
+
+DAYS = [
+    "poniedziałek", "wtorek", "środa",
+    "czwartek", "piątek", "sobota", "niedziela"
+]
+
+
 def get_json(url):
-    req=urllib.request.Request(url,headers={"User-Agent":"Mozilla/5.0"})
-    return json.loads(urllib.request.urlopen(req,timeout=20).read().decode("utf-8"))
+    request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return json.loads(response.read().decode("utf-8"))
 
-def f1(v):
-    try:return ("%.1f"%float(v)).replace(".",",")
-    except:return "--"
 
-def desc(c):
-    if c==0:return "Bezchmurnie"
-    if c==1:return "Przeważnie pogodnie"
-    if c==2:return "Częściowe zachmurzenie"
-    if c==3:return "Pochmurno"
-    if c in (45,48):return "Mgła"
-    if 51<=c<=57:return "Mżawka"
-    if 61<=c<=67:return "Deszcz"
-    if 71<=c<=77:return "Śnieg"
-    if 80<=c<=82:return "Przelotny deszcz"
-    if c in (85,86):return "Przelotny śnieg"
-    if c>=95:return "Burza"
+def number(value):
+    try:
+        return ("%.1f" % float(value)).replace(".", ",")
+    except (TypeError, ValueError):
+        return "--"
+
+
+def description(code):
+    if code == 0:
+        return "Bezchmurnie"
+    if code == 1:
+        return "Przeważnie pogodnie"
+    if code == 2:
+        return "Częściowe zachmurzenie"
+    if code == 3:
+        return "Pochmurno"
+    if code in (45, 48):
+        return "Mgła"
+    if 51 <= code <= 57:
+        return "Mżawka"
+    if 61 <= code <= 67:
+        return "Deszcz"
+    if 71 <= code <= 77:
+        return "Śnieg"
+    if 80 <= code <= 82:
+        return "Przelotny deszcz"
+    if code in (85, 86):
+        return "Przelotny śnieg"
+    if code >= 95:
+        return "Burza"
     return "Zmienna pogoda"
 
-def icon(c,is_day=1):
-    if c==0:return "sun.png" if is_day else "moon.png"
-    if c in (1,2):return "partly.png"
-    if c==3:return "cloud.png"
-    if c in (45,48):return "fog.png"
-    if 51<=c<=67 or 80<=c<=82:return "rain.png"
-    if 71<=c<=77 or c in (85,86):return "snow.png"
-    if c>=95:return "storm.png"
+
+def icon_name(code, is_day=1):
+    if code == 0:
+        return "sun.png" if is_day else "moon.png"
+    if code in (1, 2):
+        return "partly.png"
+    if code == 3:
+        return "cloud.png"
+    if code in (45, 48):
+        return "fog.png"
+    if 51 <= code <= 67 or 80 <= code <= 82:
+        return "rain.png"
+    if 71 <= code <= 77 or code in (85, 86):
+        return "snow.png"
+    if code >= 95:
+        return "storm.png"
     return "partly.png"
 
-def wind_name(deg):
-    names=["N","NE","E","SE","S","SW","W","NW"]
-    return names[int((float(deg)+22.5)//45)%8]
 
-def aqi_desc(v):
-    if v is None:return "brak danych"
-    if v<=20:return "dobra"
-    if v<=40:return "umiarkowana"
-    if v<=60:return "średnia"
-    if v<=80:return "zła"
-    if v<=100:return "bardzo zła"
+def wind_name(degrees):
+    names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+    try:
+        return names[int((float(degrees) + 22.5) // 45) % 8]
+    except (TypeError, ValueError):
+        return "--"
+
+
+def air_description(value):
+    if value is None:
+        return "brak danych"
+    if value <= 20:
+        return "dobra"
+    if value <= 40:
+        return "umiarkowana"
+    if value <= 60:
+        return "średnia"
+    if value <= 80:
+        return "zła"
+    if value <= 100:
+        return "bardzo zła"
     return "skrajnie zła"
 
-def fetch():
-    global DATA
-    wu=("https://api.open-meteo.com/v1/forecast?latitude=52.4064&longitude=16.9252"
-        "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,"
-        "pressure_msl,wind_speed_10m,wind_direction_10m,dew_point_2m,weather_code,is_day"
-        "&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset"
-        "&timezone=Europe%2FWarsaw&forecast_days=4")
-    au=("https://air-quality-api.open-meteo.com/v1/air-quality?latitude=52.4064&longitude=16.9252"
-        "&current=european_aqi,pm2_5,pm10,uv_index&timezone=Europe%2FWarsaw")
-    try:
-        w=get_json(wu); a=get_json(au)
-        c=w["current"]; d=w["daily"]; aq=a["current"]
-        days=["poniedziałek","wtorek","środa","czwartek","piątek","sobota","niedziela"]
-        forecast=[]
-        for i in range(1,4):
-            dt=datetime.strptime(d["time"][i],"%Y-%m-%d")
-            code=int(d["weather_code"][i])
-            forecast.append({
-                "day":days[dt.weekday()],
-                "icon":icon(code,1),
-                "temp":"%s/%s °C"%(f1(d["temperature_2m_min"][i]),f1(d["temperature_2m_max"][i]))
-            })
-        code=int(c["weather_code"]); q=aq.get("european_aqi")
-        new={
-            "ok":True,"updated":datetime.now().strftime("%H:%M"),
-            "icon":icon(code,c.get("is_day",1)),"description":desc(code),
-            "temperature":f1(c["temperature_2m"]),"apparent":f1(c["apparent_temperature"]),
-            "humidity":int(round(c["relative_humidity_2m"])),"pressure":f1(c["pressure_msl"]),
-            "precipitation":f1(c["precipitation"]),"wind_speed":f1(c["wind_speed_10m"]),
-            "wind_direction":int(round(c["wind_direction_10m"])),"wind_name":wind_name(c["wind_direction_10m"]),
-            "dew_point":f1(c["dew_point_2m"]),"uv_now":f1(aq.get("uv_index",0)),
-            "sunrise":d["sunrise"][0][-5:],"sunset":d["sunset"][0][-5:],
-            "aqi":int(round(q)) if q is not None else "--","aqi_desc":aqi_desc(q),
-            "pm25":f1(aq.get("pm2_5",0)),"pm10":f1(aq.get("pm10",0)),"forecast":forecast
-        }
-        with LOCK:DATA=new
-        print("[%s] Dane zaktualizowane"%datetime.now().strftime("%H:%M:%S"))
-    except Exception as e:
-        print("Błąd pobierania danych:",e)
 
-def updater():
-    while True:
-        fetch()
-        time.sleep(600)
-
-def page(d):
-    days=["poniedziałek","wtorek","środa","czwartek","piątek","sobota","niedziela"]
-    forecast_html=""
-    for x in d.get("forecast",[]):
-        forecast_html+=('<td class="forecast"><div class="fday">'+str(x["day"])+'</div>'
-                        '<img class="ficon" src="'+str(x["icon"])+'">'
-                        '<div class="ftemp">'+str(x["temp"])+'</div></td>')
-    if not forecast_html:
-        forecast_html='<td class="forecast">Pobieranie danych...</td>'
-
-    vals={
-      "__DATE__":datetime.now().strftime("%d.%m.%Y"),
-      "__WEEKDAY__":days[datetime.now().weekday()],
-      "__ICON__":d.get("icon","partly.png"),
-      "__DESC__":d.get("description","Pobieranie danych"),
-      "__TEMP__":d.get("temperature","--"),
-      "__APP__":d.get("apparent","--"),
-      "__AQI__":d.get("aqi","--"),
-      "__AQIDESC__":d.get("aqi_desc","brak danych"),
-      "__PM25__":d.get("pm25","--"),
-      "__PM10__":d.get("pm10","--"),
-      "__HUM__":d.get("humidity","--"),
-      "__PRESS__":d.get("pressure","--"),
-      "__RAIN__":d.get("precipitation","--"),
-      "__UV__":d.get("uv_now","--"),
-      "__WIND__":d.get("wind_speed","--"),
-      "__WDIR__":d.get("wind_name","--")+" "+str(d.get("wind_direction","--"))+"°",
-      "__DEW__":d.get("dew_point","--"),
-      "__SUN__":d.get("sunrise","--:--")+" / "+d.get("sunset","--:--"),
-      "__UPDATED__":d.get("updated","--:--"),
-      "__FORECAST__":forecast_html
+def fallback_data():
+    return {
+        "icon": "partly.png",
+        "description": "Brak połączenia z danymi",
+        "temperature": "--",
+        "apparent": "--",
+        "humidity": "--",
+        "pressure": "--",
+        "precipitation": "--",
+        "wind_speed": "--",
+        "wind_direction": "--",
+        "wind_name": "--",
+        "dew_point": "--",
+        "uv_now": "--",
+        "sunrise": "--:--",
+        "sunset": "--:--",
+        "aqi": "--",
+        "aqi_desc": "brak danych",
+        "pm25": "--",
+        "pm10": "--",
+        "forecast": [],
+        "updated": datetime.now().strftime("%H:%M"),
     }
 
-    html='''<!DOCTYPE html><html><head><meta charset="UTF-8">
+
+def fetch_data():
+    data = fallback_data()
+
+    try:
+        weather = get_json(WEATHER_URL)
+        air = get_json(AIR_URL)
+
+        current = weather["current"]
+        daily = weather["daily"]
+        air_current = air.get("current", {})
+
+        code = int(current.get("weather_code", 0))
+        aqi = air_current.get("european_aqi")
+
+        forecast = []
+        for index in range(1, min(4, len(daily.get("time", [])))):
+            forecast_date = datetime.strptime(daily["time"][index], "%Y-%m-%d")
+            forecast_code = int(daily["weather_code"][index])
+            forecast.append({
+                "day": DAYS[forecast_date.weekday()],
+                "icon": icon_name(forecast_code, 1),
+                "temp": "%s/%s °C" % (
+                    number(daily["temperature_2m_min"][index]),
+                    number(daily["temperature_2m_max"][index]),
+                ),
+            })
+
+        direction = current.get("wind_direction_10m")
+
+        data.update({
+            "icon": icon_name(code, current.get("is_day", 1)),
+            "description": description(code),
+            "temperature": number(current.get("temperature_2m")),
+            "apparent": number(current.get("apparent_temperature")),
+            "humidity": int(round(current.get("relative_humidity_2m", 0))),
+            "pressure": number(current.get("pressure_msl")),
+            "precipitation": number(current.get("precipitation")),
+            "wind_speed": number(current.get("wind_speed_10m")),
+            "wind_direction": int(round(direction)) if direction is not None else "--",
+            "wind_name": wind_name(direction),
+            "dew_point": number(current.get("dew_point_2m")),
+            "uv_now": number(air_current.get("uv_index")),
+            "sunrise": daily.get("sunrise", ["--:--"])[0][-5:],
+            "sunset": daily.get("sunset", ["--:--"])[0][-5:],
+            "aqi": int(round(aqi)) if aqi is not None else "--",
+            "aqi_desc": air_description(aqi),
+            "pm25": number(air_current.get("pm2_5")),
+            "pm10": number(air_current.get("pm10")),
+            "forecast": forecast,
+            "updated": datetime.now().strftime("%H:%M"),
+        })
+    except Exception as error:
+        print("Błąd pobierania danych:", repr(error))
+
+    return data
+
+
+def make_page(data):
+    forecast_html = ""
+    for item in data["forecast"]:
+        forecast_html += (
+            '<td class="forecast">'
+            '<div class="fday">{day}</div>'
+            '<img class="ficon" src="/icon/{icon}">'
+            '<div class="ftemp">{temp}</div>'
+            "</td>"
+        ).format(**item)
+
+    if not forecast_html:
+        forecast_html = '<td class="forecast">Brak danych prognozy</td>'
+
+    now = datetime.now()
+
+    html = """<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
 <meta name="viewport" content="width=1280,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>Stacja pogodowa Poznań</title>
 <style>
@@ -169,72 +247,114 @@ body{padding:2px}
 .ficon{width:54px;height:38px}
 .ftemp{font-size:23px;font-weight:bold}
 .status{position:absolute;left:7px;bottom:2px;font-size:10px;color:#b5c4ce}
-</style><script>
+</style>
+<script>
 function two(n){return n<10?"0"+n:n}
-function tick(){var t=new Date();document.getElementById("clock").innerHTML=two(t.getHours())+":"+two(t.getMinutes())+":"+two(t.getSeconds())}
-window.onload=function(){
-tick();
-setInterval(tick,1000);
-setTimeout(function(){
-window.location.replace("/index.html?t="+new Date().getTime());
-},60000);
+function tick(){
+  var t=new Date();
+  document.getElementById("clock").innerHTML=
+    two(t.getHours())+":"+two(t.getMinutes())+":"+two(t.getSeconds());
 }
-</script></head><body>
-<div class="header"><div id="clock" class="clock">00:00:00</div><div class="hr"><div class="date">__DATE__</div><div class="weekday">__WEEKDAY__</div><div class="city">Poznań</div></div></div>
+window.onload=function(){
+  tick();
+  setInterval(tick,1000);
+  setTimeout(function(){
+    window.location.replace("/?t="+new Date().getTime());
+  },600000);
+}
+</script>
+</head>
+<body>
+<div class="header">
+  <div id="clock" class="clock">00:00:00</div>
+  <div class="hr">
+    <div class="date">__DATE__</div>
+    <div class="weekday">__WEEKDAY__</div>
+    <div class="city">Poznań</div>
+  </div>
+</div>
 <table class="main"><tr>
-<td class="panel"><img class="bigicon" src="__ICON__"><div class="desc">__DESC__</div></td>
+<td class="panel"><img class="bigicon" src="/icon/__ICON__"><div class="desc">__DESC__</div></td>
 <td class="panel"><div class="label">TEMPERATURA</div><div class="big">__TEMP__ °C</div><div class="sub">Odczuwalna: __APP__ °C</div></td>
 <td class="panel"><div class="label">JAKOŚĆ POWIETRZA</div><div class="air">AQI __AQI__ — __AQIDESC__</div><div class="air">PM2.5: __PM25__</div><div class="air">PM10: __PM10__</div></td>
 </tr></table>
 <table class="middle">
-<tr><td class="tile"><div class="label">Wilgotność</div><div class="val">__HUM__ %</div></td>
+<tr>
+<td class="tile"><div class="label">Wilgotność</div><div class="val">__HUM__ %</div></td>
 <td class="tile"><div class="label">Ciśnienie</div><div class="val">__PRESS__ hPa</div></td>
 <td class="tile"><div class="label">Opady</div><div class="val">__RAIN__ mm</div></td>
-<td class="tile"><div class="label">UV teraz</div><div class="val">__UV__</div></td></tr>
-<tr><td class="tile"><div class="label">Wiatr i kierunek</div><div class="val">__WIND__ km/h</div><div class="val">__WDIR__</div></td>
+<td class="tile"><div class="label">UV teraz</div><div class="val">__UV__</div></td>
+</tr>
+<tr>
+<td class="tile"><div class="label">Wiatr i kierunek</div><div class="val">__WIND__ km/h</div><div class="val">__WDIR__</div></td>
 <td class="tile"><div class="label">Punkt rosy</div><div class="val">__DEW__ °C</div></td>
 <td class="tile"><div class="label">Wschód / zachód</div><div class="val">__SUN__</div></td>
-<td class="tile"><div class="label">Aktualizacja</div><div class="val">__UPDATED__</div></td></tr>
+<td class="tile"><div class="label">Aktualizacja</div><div class="val">__UPDATED__</div></td>
+</tr>
 </table>
 <div class="ftitle">PROGNOZA NA 3 KOLEJNE DNI</div>
 <table class="ftable"><tr>__FORECAST__</tr></table>
-<div class="status">Odświeżanie strony co 60 sekund • dane co 10 minut</div>
-</body></html>'''
-    for k,v in vals.items():
-        html=html.replace(k,str(v))
-    return html
+<div class="status">Dane pobierane przy odświeżeniu strony co 10 minut</div>
+</body>
+</html>"""
 
+    replacements = {
+        "__DATE__": now.strftime("%d.%m.%Y"),
+        "__WEEKDAY__": DAYS[now.weekday()],
+        "__ICON__": data["icon"],
+        "__DESC__": data["description"],
+        "__TEMP__": data["temperature"],
+        "__APP__": data["apparent"],
+        "__AQI__": data["aqi"],
+        "__AQIDESC__": data["aqi_desc"],
+        "__PM25__": data["pm25"],
+        "__PM10__": data["pm10"],
+        "__HUM__": data["humidity"],
+        "__PRESS__": data["pressure"],
+        "__RAIN__": data["precipitation"],
+        "__UV__": data["uv_now"],
+        "__WIND__": data["wind_speed"],
+        "__WDIR__": "%s %s°" % (data["wind_name"], data["wind_direction"]),
+        "__DEW__": data["dew_point"],
+        "__SUN__": "%s / %s" % (data["sunrise"], data["sunset"]),
+        "__UPDATED__": data["updated"],
+        "__FORECAST__": forecast_html,
+    }
+
+    for key, value in replacements.items():
+        html = html.replace(key, str(value))
+
+    return html
 
 
 @app.route("/")
 @app.route("/index.html")
 def index():
-    fetch()
-    with LOCK:
-        d = dict(DATA)
-    return Response(page(d), content_type="text/html; charset=utf-8", headers={
-        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-        "Pragma": "no-cache",
-        "Expires": "0",
-    })
+    data = fetch_data()
+    return Response(
+        make_page(data),
+        content_type="text/html; charset=utf-8",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
 
-@app.route("/<path:filename>")
-def static_files(filename):
-    # Obsługuje ikony używane przez istniejący HTML.
-    return send_from_directory(STATIC_DIR, filename)
 
-_started = False
-_started_lock = threading.Lock()
+@app.route("/icon/<filename>")
+def icon_file(filename):
+    allowed = {
+        "sun.png", "moon.png", "partly.png", "cloud.png",
+        "fog.png", "rain.png", "snow.png", "storm.png"
+    }
+    if filename not in allowed:
+        return Response("Nie znaleziono", status=404)
 
-def start_updater_once():
-    global _started
-    with _started_lock:
-        if not _started:
-            _started = True
-            threading.Thread(target=updater, daemon=True).start()
+    project_directory = os.path.dirname(os.path.abspath(__file__))
+    return send_from_directory(project_directory, filename)
 
-# start_updater_once()
 
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "10000"))
-    app.run(host="0.0.0.0", port=port, threaded=True)
+@app.route("/health")
+def health():
+    return {"status": "ok"}
