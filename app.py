@@ -209,6 +209,7 @@ window.location.replace("/index.html?t="+new Date().getTime());
 @app.route("/")
 @app.route("/index.html")
 def index():
+    fetch()
     with LOCK:
         d = dict(DATA)
     return Response(page(d), content_type="text/html; charset=utf-8", headers={
@@ -232,7 +233,7 @@ def start_updater_once():
             _started = True
             threading.Thread(target=updater, daemon=True).start()
 
-start_updater_once()
+# start_updater_once()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "10000"))
